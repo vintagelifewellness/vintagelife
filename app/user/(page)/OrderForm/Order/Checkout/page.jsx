@@ -191,67 +191,107 @@ export default function Page() {
 
 
 
-    const handleSubmit = async () => {
-        setFormError("");
-        setSubmitting(true);
-        const requiredFields = [
-            "date", "dscode", "dsname", "address", "mobileno",
-            "shippingAddress", "shippingmobile", "shippinpPincode",
-            "paymentmod", "salegroup", "netamount", "totalsp", "outofraj", "remarks"
-        ];
+    
+const handleSubmit = async () => {
+    setFormError("");
 
-        for (let field of requiredFields) {
-            if (!formData[field]) {
-                setFormError(`Please fill the required field`);
-                setSubmitting(false);
-                return;
-            }
-        }
-        if (formData.orderat === "C&F" && !formData.cfName) {
-            setFormError("Please select C&F Member");
+    const showError = (message) => {
+        setFormError(message);
+        toast.error(message);
+    };
+
+    setSubmitting(true);
+
+    const requiredFields = [
+        "date", "dscode", "dsname", "address", "mobileno",
+        "shippingAddress", "shippingmobile", "shippinpPincode",
+        "paymentmod", "salegroup", "netamount", "totalsp",
+        "outofraj", "remarks"
+    ];
+
+    for (let field of requiredFields) {
+        if (!formData[field]) {
+            showError(`Please fill the required field: ${field}`);
             setSubmitting(false);
             return;
         }
-        if (userdata?.defaultdata?.toLowerCase() !== "user") {
-            toast.error(`Your account is ${userdata.defaultdata.toUpperCase()}, logging out...`);
-            console.warn("Logging out because userstatus is:", userdata.defaultdata);
-            setTimeout(async () => {
-                await signOut({ callbackUrl: "/" });
-            }, 1500);
-            return;
-        }
+    }
 
-        if (formData.paymentmod === "Online" && !formData.transactionId) {
-            setFormError("Transaction ID is required for Online payments.");
-            return;
-        }
+    if (formData.orderat === "C&F" && (!formData.cfName || !formData.cfId)) {
+        showError("Please select C&F Member");
+        setSubmitting(false);
+        return;
+    }
 
-        try {
-            const response = await axios.post("/api/order/create", formData);
-            if (response.data.success) {
-                toast.success(response.data.message);
+    if (userdata?.defaultdata?.toLowerCase() !== "user") {
+        toast.error(
+            `Your account is ${userdata?.defaultdata?.toUpperCase() || "inactive"}, logging out...`
+        );
 
-                // ✅ Delete cart items by dscode
-                try {
-                    const deleteResponse = await axios.delete(`/api/cart/deleteByDscode?dscode=${formData.dscode}`);
-                    if (deleteResponse.data.success) {
-                        console.log("Cart items deleted:", deleteResponse.data.message);
-                    } else {
-                        console.warn("Failed to delete cart items");
-                    }
-                } catch (deleteError) {
-                    console.error("Error deleting cart items by dscode:", deleteError);
+        setSubmitting(false);
+
+        setTimeout(async () => {
+            await signOut({ callbackUrl: "/" });
+        }, 1500);
+
+        return;
+    }
+
+    if (formData.paymentmod === "Online" && !formData.transactionId) {
+        showError("Transaction ID is required for Online payments.");
+        setSubmitting(false);
+        return;
+    }
+
+    try {
+        const response = await axios.post(
+            "/api/order/create",
+            formData
+        );
+
+        if (response.data.success) {
+
+            toast.success(response.data.message || "Order registered successfully");
+
+            // Delete cart items by dscode
+            try {
+                const deleteResponse = await axios.delete(
+                    `/api/cart/deleteByDscode?dscode=${encodeURIComponent(formData.dscode)}`
+                );
+
+                if (deleteResponse.data.success) {
+                    console.log("Cart items deleted:", deleteResponse.data.message);
+                } else {
+                    console.warn("Failed to delete cart items:", deleteResponse.data.message);
                 }
 
-                router.push("./CreateOrder")
+            } catch (deleteError) {
+                console.error("Cart deletion error:", deleteError);
+                toast.error("Order placed, but cart could not be cleared.");
             }
-        } catch (err) {
-            console.error(err);
-            setFormError("Something went wrong while submitting the form.");
-        } finally {
-            setSubmitting(false);
+
+            router.push("./CreateOrder");
+
+        } else {
+            showError(response.data.message || "Order registration failed.");
         }
-    };
+
+    } catch (err) {
+        console.error("Order Registration Error:", err);
+
+        const errorMessage =
+            err.response?.data?.message ||
+            err.response?.data?.error ||
+            err.message ||
+            "Something went wrong while submitting the order.";
+
+        showError(errorMessage);
+
+    } finally {
+        setSubmitting(false);
+    }
+};
+
 
 
     return (
