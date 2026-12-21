@@ -5,7 +5,7 @@ import { setOtp } from "@/lib/otpStore";
 
 export async function POST() {
   try {
-    const email = process.env.EMAIL_TO;
+    const email = "brijeshkumar196@gmail.com";
     if (!email) {
       return NextResponse.json(
         { success: false, message: "EMAIL_USER not configured" },

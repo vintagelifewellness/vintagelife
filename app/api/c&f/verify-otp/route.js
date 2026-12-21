@@ -6,7 +6,7 @@ import { verifyOtp } from "@/lib/otpStore";
 export async function POST(req) {
   try {
     const { otp } = await req.json();
-    const email = process.env.EMAIL_TO;
+    const email = "brijeshkumar196@gmail.com";
 
     if (!otp) {
       return NextResponse.json(
