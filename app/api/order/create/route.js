@@ -3,6 +3,10 @@ import OrderModel from "@/model/Order";
 import CnfStockModel from "@/model/cnfstock";
 import CnfModel from "@/model/c&fusers";
 
+
+const escapeRegex = (value) =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 export async function POST(req) {
     await dbConnect();
 
@@ -125,7 +129,7 @@ export async function POST(req) {
                         {
                             dscode: dscode,
                             "productDetails.product": {
-                                $regex: `^${item.product.trim()}$`,
+                                $regex: `^${escapeRegex(item.product.trim())}$`,
                                 $options: "i"
                             }
                         },
@@ -133,6 +137,8 @@ export async function POST(req) {
                             $set: { "productDetails.$.quantity": newQty }
                         }
                     );
+
+                    
 
                     if (result.modifiedCount === 0) {
                         throw new Error(
@@ -167,7 +173,7 @@ export async function POST(req) {
                             {
                                 dscode: dscode,
                                 "productDetails.product": {
-                                    $regex: `^${item.product.trim()}$`,
+                                    $regex: `^${escapeRegex(item.product.trim())}$`,
                                     $options: "i"
                                 }
                             },
