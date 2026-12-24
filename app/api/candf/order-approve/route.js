@@ -129,28 +129,6 @@ export async function PATCH(req) {
                         }
                     }
 
-                    // =========================================================
-                    // DEDUCT C&F STOCK
-                    // =========================================================
-
-                    for (const item of orderItems) {
-
-                        const productName = item.product;
-                        const requiredQty = Number(item.quantity || 0);
-
-                        const stockProduct =
-                            cnfStock.productDetails.find(
-                                (p) => p.product === productName
-                            );
-
-                        const availableQty =
-                            Number(stockProduct.quantity || 0);
-
-                        stockProduct.quantity =
-                            (availableQty - requiredQty).toString();
-                    }
-
-                    await cnfStock.save({ session });
                 }
                 if (updatedOrder.cfId) {
                     const cfUser = await CnfModel.findById(updatedOrder.cfId).session(session);
