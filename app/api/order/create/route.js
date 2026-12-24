@@ -92,6 +92,35 @@ export async function POST(req) {
 
                     const requiredQty = Number(item.quantity);
 
+                    // 4a. वर्तमान stockProduct फिर से निकालें (ताज़ा quantity के लिए)
+                    const freshStockData = await CnfStockModel.findOne({
+                        dscode: dscode
+                    }).lean();
+
+                    const currentProduct = freshStockData?.productDetails?.find(
+                        stock =>
+                            stock.product?.trim().toLowerCase() ===
+                            item.product?.trim().toLowerCase()
+                    );
+
+                    if (!currentProduct) {
+                        throw new Error(
+                            `${item.product} is not available in CNF stock`
+                        );
+                    }
+
+                    // 4b. स्पष्ट रूप से Number() से रूपांतरित करें
+                    const currentQty = Number(currentProduct.quantity);
+
+                    if (!Number.isFinite(currentQty) || currentQty < requiredQty) {
+                        throw new Error(
+                            `Insufficient stock for ${item.product}. Available: ${currentQty}, Required: ${requiredQty}`
+                        );
+                    }
+
+                    const newQty = currentQty - requiredQty;
+
+                    // 4c. $set से नई quantity सेट करें (नon-numeric error नहीं आएगा)
                     const result = await CnfStockModel.updateOne(
                         {
                             dscode: dscode,
@@ -101,7 +130,7 @@ export async function POST(req) {
                             }
                         },
                         {
-                            $inc: { "productDetails.$.quantity": -requiredQty }
+                            $set: { "productDetails.$.quantity": newQty }
                         }
                     );
 
@@ -121,18 +150,35 @@ export async function POST(req) {
                 // MANUAL ROLLBACK: जो डिडक्ट हुआ वापस जोड़ो
                 // ==================================
                 for (const item of deductedItems) {
-                    await CnfStockModel.updateOne(
-                        {
-                            dscode: dscode,
-                            "productDetails.product": {
-                                $regex: `^${item.product.trim()}$`,
-                                $options: "i"
-                            }
-                        },
-                        {
-                            $inc: { "productDetails.$.quantity": item.quantity }
-                        }
+                    const freshStockData = await CnfStockModel.findOne({
+                        dscode: dscode
+                    }).lean();
+
+                    const rollbackProduct = freshStockData?.productDetails?.find(
+                        stock =>
+                            stock.product?.trim().toLowerCase() ===
+                            item.product?.trim().toLowerCase()
                     );
+
+                    const currentQty = Number(rollbackProduct?.quantity);
+
+                    if (Number.isFinite(currentQty)) {
+                        await CnfStockModel.updateOne(
+                            {
+                                dscode: dscode,
+                                "productDetails.product": {
+                                    $regex: `^${item.product.trim()}$`,
+                                    $options: "i"
+                                }
+                            },
+                            {
+                                $set: {
+                                    "productDetails.$.quantity":
+                                        currentQty + item.quantity
+                                }
+                            }
+                        );
+                    }
                 }
 
                 return Response.json({
