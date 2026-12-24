@@ -1,8 +1,6 @@
-
 import dbConnect from "@/lib/dbConnect";
 import OrderModel from "@/model/Order";
 import CnfStockModel from "@/model/cnfstock";
-
 import CnfModel from "@/model/c&fusers";
 
 export async function POST(req) {
@@ -51,7 +49,7 @@ export async function POST(req) {
                 }, { status: 400 });
             }
 
-            // 4. Check product and quantity
+            // 4. CHECK ALL PRODUCTS FIRST (कुछ भी डिडक्ट नहीं)
             for (const item of data.productDetails) {
 
                 const stockProduct = stockData.productDetails.find(
@@ -81,6 +79,66 @@ export async function POST(req) {
                         success: false
                     }, { status: 400 });
                 }
+            }
+
+            // ==================================
+            // ALL CHECKS PASSED → NOW DEDUCT
+            // ==================================
+
+            const deductedItems = []; // rollback के लिए ट्रैक करें
+
+            try {
+                for (const item of data.productDetails) {
+
+                    const requiredQty = Number(item.quantity);
+
+                    const result = await CnfStockModel.updateOne(
+                        {
+                            dscode: dscode,
+                            "productDetails.product": {
+                                $regex: `^${item.product.trim()}$`,
+                                $options: "i"
+                            }
+                        },
+                        {
+                            $inc: { "productDetails.$.quantity": -requiredQty }
+                        }
+                    );
+
+                    if (result.modifiedCount === 0) {
+                        throw new Error(
+                            `Failed to deduct stock for ${item.product}`
+                        );
+                    }
+
+                    deductedItems.push({
+                        product: item.product,
+                        quantity: requiredQty
+                    });
+                }
+            } catch (deductError) {
+                // ==================================
+                // MANUAL ROLLBACK: जो डिडक्ट हुआ वापस जोड़ो
+                // ==================================
+                for (const item of deductedItems) {
+                    await CnfStockModel.updateOne(
+                        {
+                            dscode: dscode,
+                            "productDetails.product": {
+                                $regex: `^${item.product.trim()}$`,
+                                $options: "i"
+                            }
+                        },
+                        {
+                            $inc: { "productDetails.$.quantity": item.quantity }
+                        }
+                    );
+                }
+
+                return Response.json({
+                    message: deductError.message || "Stock deduction failed, rolled back",
+                    success: false
+                }, { status: 400 });
             }
         }
 
