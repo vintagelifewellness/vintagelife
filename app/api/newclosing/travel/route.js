@@ -6,6 +6,41 @@ import ClosingHistoryModel from "@/model/ClosingHistory";
 // 🔴 Minimum date lock — isse pehle ka data kabhi process nahi hoga
 const MIN_DATE_IST = "2026-12-04"; // YYYY-MM-DD (IST)
 
+// 🔴 SAO / SGO eligibility range (exclusive)
+const SAO_MIN = 1200;
+const SAO_MAX = 192000;
+const SGO_MIN = 600;
+const SGO_MAX = 96000;
+
+/**
+ * Check if a user is eligible for travel fund based on saosp / sgosp ranges.
+ * saosp and sgosp are stored as Strings in UserModel, so we parse safely.
+ * Conditions (both must be true, exclusive bounds):
+ *   1200   < saosp < 192000
+ *   600    < sgosp < 96000
+ */
+function isEligibleForTravelFund(user) {
+  const saosp = Number(user?.saosp);
+  const sgosp = Number(user?.sgosp);
+
+  if (!Number.isFinite(saosp) || !Number.isFinite(sgosp)) {
+    return false;
+  }
+
+  return (
+    saosp > SAO_MIN &&
+    saosp < SAO_MAX &&
+    sgosp > SGO_MIN &&
+    sgosp < SGO_MAX
+  );
+}
+
+/**
+ * Normalize any money value to a 2-decimal string.
+ * Ensures "130.5" and "130.50" produce the same key.
+ */
+const toMoneyStr = (n) => (Number(n) || 0).toFixed(2);
+
 export async function POST(req) {
   await dbConnect();
 
@@ -48,6 +83,7 @@ export async function POST(req) {
 
     // ─────────────────────────────────────────────────────────────
     // STEP 2: Travelfund ki existing entries (MIN_DATE ke baad)
+    //         Keys normalized to 2-decimal strings
     // ─────────────────────────────────────────────────────────────
     const existingTravelfundEntries = await TravelfundModel.find(
       {
@@ -57,13 +93,13 @@ export async function POST(req) {
       { dsid: 1, payamount: 1, date: 1, _id: 0 }
     ).lean();
 
-    // Map: date -> Set of "dsid|payamount"
+    // Map: date -> Set of "dsid|payamount" (both sides normalized)
     const existingByDate = new Map();
     for (const e of existingTravelfundEntries) {
       if (!existingByDate.has(e.date)) {
         existingByDate.set(e.date, new Set());
       }
-      existingByDate.get(e.date).add(`${e.dsid}|${e.payamount}`);
+      existingByDate.get(e.date).add(`${e.dsid}|${toMoneyStr(e.payamount)}`);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -77,6 +113,8 @@ export async function POST(req) {
       if (dateStr < MIN_DATE_IST) continue;
 
       const [year, month, day] = dateStr.split("-").map(Number);
+      if ([year, month, day].some(Number.isNaN)) continue;
+
       const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
       const startOfDayIST = new Date(
@@ -92,25 +130,32 @@ export async function POST(req) {
 
       if (closingEntries.length === 0) continue;
 
-      // user8 se match — activesp === "100"
-      const dsids = closingEntries.map((e) => e.dsid);
+      // Unique dsids (avoid duplicate $in matches)
+      const dsids = [...new Set(closingEntries.map((e) => e.dsid))];
 
       const potentialUsers = await UserModel.find(
         { dscode: { $in: dsids } },
-        "dscode name acnumber ifscCode bankName activesp"
+        "dscode name acnumber ifscCode bankName activesp saosp sgosp"
       ).lean();
 
-      const activeDsidSet = new Set(
+      // Map for quick lookup when building docs
+      const userMap = new Map(potentialUsers.map((u) => [u.dscode, u]));
+
+      // 🔴 Eligibility: activesp === "100"  AND  saosp/sgosp in range
+      const eligibleDsidSet = new Set(
         potentialUsers
-          .filter((u) => u.activesp === "100")
+          .filter((u) => u.activesp === "100" && isEligibleForTravelFund(u))
           .map((u) => u.dscode)
       );
 
       const filteredEntries = closingEntries.filter((e) =>
-        activeDsidSet.has(e.dsid)
+        eligibleDsidSet.has(e.dsid)
       );
 
       const existingKeySet = existingByDate.get(dateStr) || new Set();
+
+      const ineligibleForDate =
+        closingEntries.length - filteredEntries.length;
 
       let insertedForDate = 0;
       let skippedForDate = 0;
@@ -119,26 +164,29 @@ export async function POST(req) {
         const closingPay = Number(e.payamount) || 0;
 
         const charges = +(closingPay * 0.02).toFixed(2);
-        const payamount = +(closingPay * 0.13).toFixed(2);
+        const payamountNum = +(closingPay * 0.13).toFixed(2);
+        const payamountStr = toMoneyStr(payamountNum);
         const amount = String(closingPay);
 
-        const key = `${e.dsid}|${String(payamount)}`;
+        const key = `${e.dsid}|${payamountStr}`;
 
         if (existingKeySet.has(key)) {
           skippedForDate++;
           continue;
         }
 
+        const user = userMap.get(e.dsid);
+
         allDocsToInsert.push({
           dsid: e.dsid,
-          name: e.name || "N/A",
-          acnumber: e.acnumber || "N/A",
-          ifscCode: e.ifscCode || "N/A",
-          bankName: e.bankName || "N/A",
+          name: user?.name || e.name || "N/A",
+          acnumber: user?.acnumber || e.acnumber || "N/A",
+          ifscCode: user?.ifscCode || e.ifscCode || "N/A",
+          bankName: user?.bankName || e.bankName || "N/A",
 
           amount,
           charges: String(charges),
-          payamount: String(payamount),
+          payamount: payamountStr,
 
           date: dateStr, // closing date
           status: false,
@@ -157,26 +205,50 @@ export async function POST(req) {
         date: dateStr,
         inserted: insertedForDate,
         skipped: skippedForDate,
+        ineligible: ineligibleForDate, // 🔴 kitne users range se bahar the
         total: filteredEntries.length,
       });
     }
 
     // ─────────────────────────────────────────────────────────────
-    // STEP 4: Bulk insert
+    // STEP 4: Bulk insert — with partial-failure handling
     // ─────────────────────────────────────────────────────────────
+    let insertedCount = 0;
+    let failedCount = 0;
+
     if (allDocsToInsert.length > 0) {
-      await TravelfundModel.insertMany(allDocsToInsert, { ordered: false });
+      try {
+        const res = await TravelfundModel.insertMany(allDocsToInsert, {
+          ordered: false,
+        });
+        insertedCount = res.length;
+      } catch (bulkErr) {
+        // ordered:false → some docs may have inserted before the error
+        insertedCount = bulkErr?.insertedDocs?.length ?? 0;
+        failedCount = allDocsToInsert.length - insertedCount;
+        console.error("Bulk insert partial failure:", bulkErr.message);
+      }
     }
 
-    const totalInserted = results.reduce((s, r) => s + r.inserted, 0);
     const totalSkipped = results.reduce((s, r) => s + r.skipped, 0);
+    const totalIneligible = results.reduce((s, r) => s + r.ineligible, 0);
+
+    console.log(
+      `[travel-fund] inserted=${insertedCount} failed=${failedCount} skipped=${totalSkipped} ineligible=${totalIneligible}`
+    );
 
     return new Response(
       JSON.stringify({
         message: `Travel fund process completed.`,
         minDate: MIN_DATE_IST,
-        totalInserted,
+        eligibilityRange: {
+          saosp: { min: SAO_MIN, max: SAO_MAX },
+          sgosp: { min: SGO_MIN, max: SGO_MAX },
+        },
+        totalInserted: insertedCount,
+        totalFailed: failedCount,
         totalSkipped,
+        totalIneligible,
         datesProcessed: results,
       }),
       { status: 200 }
