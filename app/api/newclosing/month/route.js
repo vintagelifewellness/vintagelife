@@ -13,6 +13,8 @@ export async function POST(req) {
 
     const approvedKycs = await KycModel.find(
       { bankkyc: true },
+      { pankkyc: true },
+      { aadharkkyc: true },
       { dscode: 1 }
     ).lean();
 
