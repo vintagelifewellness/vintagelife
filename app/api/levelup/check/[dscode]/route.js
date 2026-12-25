@@ -16,16 +16,23 @@ async function buildSubTree(ds, allUsersMap, visited = new Set()) {
   return team;
 }
 
-export async function GET() {
-  await dbConnect();
-
+export async function GET(request, { params }) {
   try {
+    await dbConnect();
+
+    // ✅ Next.js 15: params must be awaited
+    const { ds } = await params;
+
+    const { searchParams } = new URL(request.url);
+    const search = searchParams.get("search")?.trim();
+    const level = searchParams.get("level")?.trim();
+
     // Get all users
     const allUsers = await UserModel.find({}).lean();
     const allUsersMap = new Map();
 
     // Group users by pdscode
-    allUsers.forEach(user => {
+    allUsers.forEach((user) => {
       if (!allUsersMap.has(user.pdscode)) {
         allUsersMap.set(user.pdscode, []);
       }
@@ -33,18 +40,18 @@ export async function GET() {
     });
 
     const responseData = [];
+
     for (const mainUser of allUsers) {
-      const ds = mainUser.dscode;
+      const userDs = mainUser.dscode;
 
       const visited = new Set();
-      const subTree = await buildSubTree(ds, allUsersMap, visited);
-      const fullTeam = [mainUser, ...subTree]; // include self
+      const subTree = await buildSubTree(userDs, allUsersMap, visited);
 
       let totalEarnSP = 0;
       let totalSaoSP = 0;
       let totalSgoSP = 0;
 
-      const directChildren = allUsersMap.get(ds) || [];
+      const directChildren = allUsersMap.get(userDs) || [];
 
       if (mainUser.usertype !== "0") {
         totalEarnSP += parseFloat(mainUser.earnsp) || 0;
@@ -54,13 +61,17 @@ export async function GET() {
 
       for (const child of directChildren) {
         const visitedChild = new Set();
-        const subTeam = await buildSubTree(child.dscode, allUsersMap, visitedChild);
+        const subTeam = await buildSubTree(
+          child.dscode,
+          allUsersMap,
+          visitedChild
+        );
         const fullGroup = [child, ...subTeam];
 
         const isSAO = child.group === "SAO";
         const isSGO = child.group === "SGO";
 
-        fullGroup.forEach(u => {
+        fullGroup.forEach((u) => {
           if (u.usertype !== "0") {
             totalEarnSP += parseFloat(u.earnsp) || 0;
 
@@ -80,26 +91,44 @@ export async function GET() {
       if (totalSaoSP > 0 && totalSgoSP > 0) {
         responseData.push({
           success: true,
-           _id: mainUser._id.toString(),
-          dscode: ds,
+          _id: mainUser._id.toString(),
+          dscode: userDs,
           name: mainUser.name,
           level: mainUser.level,
-          totalSaoSP:mainUser.saosp,
-          totalSgoSP:mainUser.sgosp,
+          totalSaoSP: mainUser.saosp,
+          totalSgoSP: mainUser.sgosp,
           LevelDetails: mainUser.LevelDetails || [],
           WalletDetails: mainUser.WalletDetails || [],
           activesp: mainUser.activesp || "",
-          group: mainUser.group || ""
+          group: mainUser.group || "",
         });
       }
-
     }
 
+    // ── Apply search & level filter AFTER tree calculations ────
+    let filtered = responseData;
 
-    return Response.json(responseData, { status: 200 });
+    if (level) {
+      filtered = filtered.filter((u) => u.level === level);
+    }
 
+    if (search) {
+      const q = search.toLowerCase();
+      filtered = filtered.filter(
+        (u) =>
+          String(u.dscode || "").toLowerCase().includes(q) ||
+          String(u.name || "").toLowerCase().includes(q) ||
+          String(u.level || "").toLowerCase().includes(q) ||
+          String(u.group || "").toLowerCase().includes(q)
+      );
+    }
+
+    return Response.json(filtered, { status: 200 });
   } catch (error) {
     console.error("Error generating stats:", error);
-    return Response.json({ message: "Error fetching data!", success: false }, { status: 500 });
+    return Response.json(
+      { message: "Error fetching data!", success: false },
+      { status: 500 }
+    );
   }
 }
